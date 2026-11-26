@@ -1,9 +1,9 @@
 # ⚡ Pikachu Desktop Pet
 
 <p align="center">
-  <strong>Your favorite Pokémon, right on your desktop!</strong>
+  <strong>A tiny Pokémon with a BIG personality! 💛</strong>
   <br />
-  A tiny electric companion that brings personality, animations, and a little Pikachu magic to your everyday computer experience. 💛
+  Your desktop companion that listens to music, reacts to your scrolling, gets sleepy, takes naps, and even has a strict bedtime!
 </p>
 
 <p align="center">
@@ -13,39 +13,59 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.x-blue?logo=python&logoColor=white" />
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" />
-  <img src="https://img.shields.io/badge/GUI-PyQt6-41CD52" />
   <img src="https://img.shields.io/badge/Status-Developed-yellow" />
 </p>
 
 ---
 
-## ✨ Meet Your New Desktop Companion
+## ⚡ Meet Your Desktop's Newest Resident!
 
-Ever wished your desktop had a little more personality?
+Pikachu isn't just sitting on your screen looking cute. He has his own routine, reactions, and sleeping schedule!
 
-**Pikachu Desktop Pet** brings an animated Pikachu to your Windows desktop. Instead of being just another application, Pikachu is a little companion that stays around while you work, study, browse, or listen to music.
+He responds to your activities, gets tired when ignored, and knows exactly when it's time to call it a day.
 
-With animated sprites, sound effects, media awareness, and a browser extension, this project combines desktop automation with a fun interactive experience.
+## 💛 Pikachu's Personality & Behaviors
 
-## ⚡ Features
-
-| Feature | Description |
+| Situation | Pikachu's Reaction |
 |---|---|
-| ⚡ Animated Pikachu | Enjoy different sprite animations and expressions. |
-| 🎵 Sound Effects | Pikachu sounds bring your desktop companion to life. |
-| 🎧 Media Awareness | Detects Windows media playback, including Spotify sessions. |
-| 🌐 Browser Extension | Includes a companion browser extension. |
-| 🚀 Auto Startup | Optionally launch Pikachu automatically when Windows starts. |
-| 💤 Multiple States | Includes different visual states such as happy, sleeping, and running. |
+| 🎵 Spotify is playing | Pikachu starts bouncing along to your music! |
+| 📱 You're scrolling Reels | Pikachu jumps into action and closes the Reels tab! |
+| 👀 Nothing is happening | Pikachu stays idle, quietly hanging out on your desktop. |
+| 🥱 Nobody interacts with him | He gradually gets sleepy and takes a nap. |
+| 😴 After his nap | He falls into a deeper sleep. |
+| 🌙 12 AM – 8 AM | It's bedtime! Pikachu sleeps and cannot be disturbed. |
 
-## 🖥️ Tech Stack
+## 💤 A Pikachu With a Sleep Schedule
 
-- **Python** – Core application logic
-- **PyQt6** – Desktop interface and rendering
-- **Pillow** – Image and sprite handling
-- **Windows Runtime (WinRT)** – Media session detection
-- **JavaScript** – Browser extension functionality
-- **HTML & JSON** – Browser extension structure
+Even Pikachu needs his beauty sleep!
+
+His daily routine follows a special schedule:
+
+- **12:00 AM – Bedtime:** Pikachu goes to sleep.
+- **12:00 AM – 8:00 AM – Do Not Disturb:** No poking, no interruptions. Let him sleep!
+- **8:00 AM – Wake-up time:** Pikachu is ready to return to desktop life.
+
+And remember: you can interrupt his nap, but you cannot interrupt bedtime. ⚡
+
+## ✨ Features
+
+- 🎵 **Spotify Music Reactions:** Pikachu bounces when music is playing.
+- 📱 **Reels Detection:** Detects Reels scrolling and reacts by jumping and closing the tab.
+- 💤 **Idle & Nap System:** Pikachu gets sleepy when left alone.
+- 😴 **Deep Sleep:** After napping, he transitions into sleep.
+- 🌙 **Scheduled Bedtime:** Sleeps undisturbed between midnight and 8 AM.
+- 🎨 **Animated Sprites:** Multiple Pikachu states and animations.
+- 🔊 **Sound Effects:** Custom Pikachu sounds.
+- 🚀 **Windows Startup Integration:** Option to launch Pikachu automatically.
+
+## 🛠️ Built With
+
+- Python
+- PyQt6
+- JavaScript
+- HTML & JSON
+- Windows media session integration
+- Animated sprites and custom audio
 
 ## 📁 Project Structure
 
@@ -58,17 +78,7 @@ pikachu-desktop-pet/
 │   └── manifest.json
 │
 ├── sound/
-│   ├── pika-pika.mp3
-│   └── pikachu.mp3
-│
 ├── sprites/
-│   ├── happy.png
-│   ├── nap.png
-│   ├── napPikachu.jpg
-│   ├── pikachu.png
-│   ├── running.gif
-│   └── sleepingP.png
-│
 ├── install_startup.py
 ├── media_watcher.py
 ├── pet.py
@@ -77,78 +87,60 @@ pikachu-desktop-pet/
 └── start_pet.bat
 ```
 
-## 🛠️ Getting Started
+## 🚀 Getting Started
 
 ### Requirements
-
 - Windows 10/11
 - Python 3
 - pip
 
-### 1. Clone the repository
+### Installation
+
+**1. Clone the repository**
 
 ```bash
 git clone https://github.com/hooraintahir1/pikachu-desktop-pet.git
-```
-
-### 2. Enter the project directory
-
-```bash
 cd pikachu-desktop-pet
 ```
 
-### 3. Install dependencies
+**2. Install dependencies**
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-### 4. Launch Pikachu
+**3. Launch Pikachu**
 
 ```bash
 python pet.py
 ```
 
-And that's it! Your desktop companion is ready. ⚡
-
-## 🚀 Launch Pikachu Automatically
-
-Want Pikachu to greet you whenever you log in to Windows?
-
-Run:
+### Enable Automatic Startup
 
 ```bash
 python install_startup.py
 ```
 
-To disable automatic startup later:
+To remove automatic startup:
 
 ```bash
 python install_startup.py --remove
 ```
 
-## 🎨 What's Inside?
+## 💡 The Idea Behind the Project
 
-The project includes several sprite assets and animations:
+The goal was to create more than a traditional desktop application: a small interactive companion that responds to everyday computer activity.
 
-- Happy Pikachu
-- Sleeping Pikachu
-- Running Pikachu
-- Animated GIF assets
-- Custom Pikachu sound effects
+By combining Python desktop development, browser automation, media detection, animations, and scheduled behavior, Pikachu becomes a little part of your daily computer experience.
 
-## 💡 Why This Project?
+He dances when you're listening to music, gets annoyed when you're scrolling Reels, naps when you're ignoring him, and absolutely refuses to wake up before 8 AM.
 
-This project was built to explore how Python can be used beyond traditional command-line applications.
-
-It brings together desktop GUI development, image animation, background processes, Windows media integration, and browser extension development in one playful project.
-
-Because sometimes, your desktop needs a little more electricity. ⚡
+**He's cute. He's energetic. He's also very serious about his bedtime.** 💛
 
 ---
 
 <p align="center">
-  <strong>Made with 💛 and a little electricity ⚡</strong>
+  Made with 💛, Python, and a little electricity ⚡
   <br />
-  <sub>Thanks for stopping by! Give the repository a ⭐ if you like the project.</sub>
+  ⭐ Star this repository if Pikachu made you smile!
 </p>
