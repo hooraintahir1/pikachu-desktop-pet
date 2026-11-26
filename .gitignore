@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.log
+startup_log.txt
+.venv/
+venv/
+.env
