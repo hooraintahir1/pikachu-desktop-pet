@@ -129,11 +129,11 @@ python install_startup.py --remove
 
 ## 💡 The Idea Behind the Project
 
-The goal was to create more than a traditional desktop application: a small interactive companion that responds to everyday computer activity.
+The goal was to create more than a traditional desktop application: a small interactive companion that becomes part of your everyday operating system (OS) experience.
 
-By combining Python desktop development, browser automation, media detection, animations, and scheduled behavior, Pikachu becomes a little part of your daily computer experience.
+By integrating with Windows OS features, monitoring media activity, detecting browser interactions, managing background processes, and following a scheduled sleep routine, Pikachu responds to what's happening on your computer in real time.
 
-He dances when you're listening to music, gets annoyed when you're scrolling Reels, naps when you're ignoring him, and absolutely refuses to wake up before 8 AM.
+He dances when you're listening to music, jumps into action when you're scrolling Reels, naps when you're ignoring him, and absolutely refuses to wake up before 8 AM.
 
 **He's cute. He's energetic. He's also very serious about his bedtime.** 💛
 
