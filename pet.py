@@ -16,7 +16,11 @@ Automatic:
     Instagram Reels open in Chrome -> run along the taskbar, and after
                                       REELS_LIMIT_SECONDS sprint up to the tab's X and close it
     Spotify playing                -> bounce
-    otherwise                      -> idle
+    otherwise                      -> idle; left alone 5 min -> nap; 5 more min -> sleep
+    12 am - 8 am                   -> asleep, pokes don't wake him
+
+Click him: a random noise from the "sound" folder. If he's napping/sleeping (before
+12 am) a click wakes him with the pika-pika sound.
 
 Mouse:
     Left-click + drag  -> move the pet anywhere (it stays where you drop it)
@@ -26,9 +30,11 @@ Mouse:
 Problems? Look at  pikachu.log  (it is created next to this file).
 """
 import math
+import random
 import sys
 import time
 import traceback
+from datetime import datetime
 from pathlib import Path
 
 LOG_FILE = Path(__file__).parent / "pikachu.log"
@@ -47,7 +53,7 @@ log(f"launched: {sys.executable} {' '.join(sys.argv[1:])}")   # proves the proce
 
 try:
     from PIL import Image, ImageDraw, ImageFilter, ImageSequence
-    from PyQt6.QtCore import QPointF, Qt, QTimer
+    from PyQt6.QtCore import QPointF, QUrl, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
     from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 
@@ -57,6 +63,12 @@ except Exception:
     log("COULD NOT START: a package or file is missing, or this is the wrong Python.\n"
         f"python: {sys.executable}\n" + traceback.format_exc())
     raise
+
+try:
+    from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+except Exception as e:   # sound is optional: the pet still works without it
+    QAudioOutput = QMediaPlayer = None
+    log(f"QtMultimedia not available, sound will use the Windows player instead: {e!r}")
 
 # ---------------- SETTINGS (tweak these) ----------------
 SPRITES_DIR = Path(__file__).parent / "sprites"
@@ -84,6 +96,16 @@ MEDIA_APPS = ["spotify"]
 # ---- Reels tab closer ----
 CLOSE_TABS = True          # False = Pikachu only runs around, never closes the tab
 REELS_LIMIT_SECONDS = 10   # seconds of Reels before Pikachu closes the tab (0 = right away)
+
+# ---- Sounds, naps and night sleep ----
+SOUND_DIR = Path(__file__).parent / "sound"   # your .mp3 / .wav files live here
+SOUND_VOLUME = 0.8         # 0.0 = silent ... 1.0 = full volume
+WAKE_SOUND = "pika-pika"   # file name (no .mp3) played when you wake him up
+NAP_AFTER_MINUTES = 5      # left alone this long while idle -> he takes a nap
+SLEEP_AFTER_MINUTES = 5    # napping this much longer -> he falls asleep
+NIGHT_MODE = True          # False = no night sleep at all
+NIGHT_START_HOUR = 0       # 0 = 12 am. From this hour he sleeps and pokes don't wake him...
+NIGHT_END_HOUR = 8         # ...until this hour (8 = 8 am). Follows your laptop's clock.
 
 # Where Chrome draws its tab buttons, in screen units (measured from your 13.3" Dell at 150% scaling,
 # which is a 1280x720 screen). If Pikachu lands a bit left/right/above/below the cross, nudge these:
@@ -212,6 +234,88 @@ def placeholder(height: int):
     return pm
 
 
+AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".wma"}
+
+
+class Sounds:
+    """Plays the pet's noises. Uses Qt's player, with Windows' built-in player as a back-up."""
+
+    def __init__(self, folder: Path, volume: float):
+        self.volume = volume
+        self.enabled = True
+        self.players = {}
+        self.files = []
+        if folder.is_dir():
+            self.files = sorted(f for f in folder.iterdir() if f.suffix.lower() in AUDIO_EXTS)
+        log("sounds found: " + (", ".join(f.name for f in self.files) or f"NONE in {folder}"))
+        self.use_mci = QMediaPlayer is None
+        self.prepared = False
+
+    def prepare(self):
+        """Load the sounds into players. Done a little after start-up (or on the first click), not
+        at launch, so a sleepy audio service at login can never get in the way of the pet starting."""
+        if self.prepared:
+            return
+        self.prepared = True
+        if self.use_mci:
+            return
+        for f in self.files:
+            try:
+                out = QAudioOutput()
+                out.setVolume(self.volume)
+                player = QMediaPlayer()
+                player.setAudioOutput(out)
+                player.errorOccurred.connect(lambda _err, msg, path=f: self._qt_failed(path, msg))
+                player.setSource(QUrl.fromLocalFile(str(f)))
+                self.players[f] = (player, out)   # keep both alive
+            except Exception as e:
+                log(f"could not prepare {f.name}: {e!r}")
+                self.use_mci = True
+        log("sounds ready")
+
+    def _qt_failed(self, path, msg):
+        log(f"Qt could not play {path.name} ({msg}): switching to the Windows player")
+        self.use_mci = True
+        self._play_mci(path)
+
+    def find(self, stem: str):
+        return next((f for f in self.files if f.stem.lower() == stem.lower()), None)
+
+    def play(self, path):
+        if not self.enabled or path is None:
+            return
+        try:
+            self.prepare()
+            if not self.use_mci and path in self.players:
+                player, _out = self.players[path]
+                player.stop()
+                player.setPosition(0)
+                player.play()
+            else:
+                self._play_mci(path)
+        except Exception as e:
+            log(f"sound error: {e!r}")
+
+    def play_random(self):
+        if self.files:
+            self.play(random.choice(self.files))
+
+    def play_wake(self):
+        self.play(self.find(WAKE_SOUND) or (random.choice(self.files) if self.files else None))
+
+    def _play_mci(self, path):
+        """Windows' own media player (works for mp3 and wav, no packages needed)."""
+        try:
+            import ctypes
+            mci = ctypes.windll.winmm.mciSendStringW   # only exists on Windows
+            mci("close pikasound", None, 0, None)
+            mci(f'open "{path}" alias pikasound', None, 0, None)
+            mci(f"setaudio pikasound volume to {int(self.volume * 1000)}", None, 0, None)
+            mci("play pikasound", None, 0, None)
+        except Exception as e:
+            log(f"Windows player failed too: {e!r}")
+
+
 class Pet(QWidget):
     def __init__(self):
         super().__init__()
@@ -281,12 +385,21 @@ class Pet(QWidget):
         self.geo_timer.start(3000)
 
         self.x = self.home_x
-        self.state = "idle"
-        self.anim = "idle"
+        self.state = "sleep" if self.is_night() else "idle"   # starts in bed if it's 12am-8am
+        self.anim = self.state
         self.facing = -1  # 1 = right, -1 = left (starts facing into the screen)
         self.tick_n = 0
         self.dragging = False
         self._grab = None
+        self.press_pos = None       # where the mouse went down (to tell a click from a drag)
+        self.press_moved = False
+        self.poke_until = 0         # tick number until which the little "poked" hop plays
+
+        # ---- sounds, naps and night sleep ----
+        self.sounds = Sounds(SOUND_DIR, SOUND_VOLUME)
+        QTimer.singleShot(20000, self.sounds.prepare)   # so the very first click is instant
+        self.last_activity = self.clock()   # last time anything happened (poke, drag, music, Reels)
+        self.was_night = False
 
         # ---- Reels tab closer state ----
         self.close_tabs = CLOSE_TABS
@@ -381,12 +494,62 @@ class Pet(QWidget):
         if name in STATES:
             self.state = name
 
+    # ---------- clock, night time and pokes ----------
+    def now(self):
+        """The date and time on your laptop's clock."""
+        return datetime.now()
+
+    def clock(self):
+        return time.time()
+
+    def is_night(self):
+        """True between NIGHT_START_HOUR and NIGHT_END_HOUR (12 am - 8 am)."""
+        if not NIGHT_MODE:
+            return False
+        h = self.now().hour
+        if NIGHT_START_HOUR <= NIGHT_END_HOUR:
+            return NIGHT_START_HOUR <= h < NIGHT_END_HOUR
+        return h >= NIGHT_START_HOUR or h < NIGHT_END_HOUR     # night that runs past midnight
+
+    def poke(self):
+        """You clicked him."""
+        if self.auto and self.is_night():
+            log("poked during the night: he keeps sleeping")
+            return
+        self.last_activity = self.clock()
+        if self.auto and self.state in ("nap", "sleep"):
+            log(f"poked while {self.state}: woke up")
+            self.set_state("idle")
+            self.sounds.play_wake()
+        else:
+            self.sounds.play_random()
+        self.poke_until = self.tick_n + 12
+
+    def toggle_sound(self, checked):
+        self.sounds.enabled = bool(checked)
+
     def auto_update(self):
-        """Called twice a second: pick the state from what's happening on the PC."""
+        """Called twice a second: pick the state from the time of day, Reels, music and pokes."""
         if not self.auto or self.mission:
             return
+        now = self.clock()
+
+        # ---- night (12 am - 8 am): asleep, and nothing wakes him ----
+        if self.is_night():
+            if not self.was_night:
+                log("night time: going to sleep until morning")
+            self.was_night = True
+            self.set_state("sleep")
+            return
+        if self.was_night:                # 8 am: the night is over, wake up quietly
+            self.was_night = False
+            self.last_activity = now
+            self.set_state("idle")
+            log("morning: woke up")
+
         if self.server.active:            # watching Instagram Reels (wins over music)
             self.set_state("run")
+            self.last_activity = now
             self.reels_gone = 0.0
             self.reels_secs += 0.5
             if self.close_tabs and self.reels_secs >= REELS_LIMIT_SECONDS:
@@ -396,9 +559,19 @@ class Pet(QWidget):
             if self.reels_gone >= 10:     # you left Reels for a while: timer starts over
                 self.reels_secs = 0.0
             if self.watcher.playing:      # Spotify playing
+                self.last_activity = now
                 self.set_state("bounce")
-            else:
-                self.set_state("idle")
+            else:                         # nothing going on: how long has he been left alone?
+                quiet = now - self.last_activity
+                if quiet >= (NAP_AFTER_MINUTES + SLEEP_AFTER_MINUTES) * 60:
+                    target = "sleep"
+                elif quiet >= NAP_AFTER_MINUTES * 60:
+                    target = "nap"
+                else:
+                    target = "idle"
+                if target in ("nap", "sleep") and target != self.state:
+                    log(f"left alone for {quiet / 60:.1f} min: {target}")
+                self.set_state(target)
 
     def manual_state(self, name: str):
         """Picked from the right-click menu: turns auto mode off."""
@@ -537,8 +710,8 @@ class Pet(QWidget):
         self.tick_n += 1
         t = self.tick_n
 
-        # being dragged: stay under the mouse, look "picked up"
-        if self.dragging:
+        # being dragged (not just clicked): stay under the mouse, look "picked up"
+        if self.dragging and self.press_moved:
             self.anim = "idle"
             self.sx, self.sy, self.rot, self.dy = 0.95, 1.06, 0.0, 0.0
             self.update()
@@ -581,6 +754,11 @@ class Pet(QWidget):
             s = math.sin(t * 0.09)          # slow breathing
             self.sy = 1 + 0.025 * s
             self.sx = 1 - 0.010 * s
+            if t < self.poke_until:         # just poked: a little hop
+                k = math.sin((self.poke_until - t) / 12 * math.pi)
+                self.dy = -k * 10
+                self.sy += 0.08 * k
+                self.sx -= 0.05 * k
         elif self.anim == "run":
             if not self.run_animated:       # the GIF already animates itself
                 self.dy = -abs(math.sin(t * 0.45)) * 6   # little hops
@@ -654,13 +832,20 @@ class Pet(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.cancel_mission()   # grabbing him calls off the tab hunt
             self.dragging = True
-            self._grab = event.globalPosition().toPoint() - self.pos()
+            self.press_pos = event.globalPosition().toPoint()
+            self.press_moved = False
+            self._grab = self.press_pos - self.pos()
             event.accept()
 
     def mouseMoveEvent(self, event):
         if not self.dragging:
             return
-        pos = event.globalPosition().toPoint() - self._grab
+        here = event.globalPosition().toPoint()
+        if not self.press_moved:
+            if (here - self.press_pos).manhattanLength() < 6:
+                return                        # still just a click: don't nudge him
+            self.press_moved = True
+        pos = here - self._grab
         x = max(self.left_limit, min(pos.x(), self.right_limit))
         # can go anywhere on screen; the lowest it can stand is on the taskbar
         y = max(self.full_rect.top() - TOP_PAD, min(pos.y(), self.ground_y))
@@ -672,17 +857,26 @@ class Pet(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.dragging:
             self.dragging = False
-            self.at_default_home = False
-            self.home_x = self.x  # new resting spot = wherever you dropped it
+            if self.press_moved:              # you dragged him
+                self.at_default_home = False
+                self.home_x = self.x          # new resting spot = wherever you dropped it
+                self.last_activity = self.clock()   # moving him counts as touching him
+            else:                             # you just clicked him
+                self.poke()
+            self.press_moved = False
             event.accept()
 
     # ---------- right-click menu ----------
     def contextMenuEvent(self, event):
         menu = QMenu(self)
-        auto = menu.addAction("Auto mode (follows your music)")
+        auto = menu.addAction("Auto mode (music, Reels, naps, night sleep)")
         auto.setCheckable(True)
         auto.setChecked(self.auto)
         auto.triggered.connect(self.toggle_auto)
+        snd = menu.addAction("Sound")
+        snd.setCheckable(True)
+        snd.setChecked(self.sounds.enabled)
+        snd.triggered.connect(self.toggle_sound)
         menu.addSeparator()
         for s in STATES:
             menu.addAction(s).triggered.connect(lambda _=False, st=s: self.manual_state(st))
