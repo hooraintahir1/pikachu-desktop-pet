@@ -1,0 +1,17 @@
+{
+  "README": "provider: 'auto' = Claude if there is an API key, otherwise the local Ollama model (and the other one if the first fails). Or 'claude', 'ollama', 'off'. Get a Claude key at console.anthropic.com (paste it in anthropic_api_key). For free local AI: install Ollama, then run  ollama pull llama3.2:3b",
+  "provider": "auto",
+  "pet_name": "Pikachu",
+  "anthropic_api_key": "",
+  "anthropic_model": "claude-haiku-5-5",
+  "anthropic_base_url": "https://api.anthropic.com",
+  "ollama_url": "http://127.0.0.1:11434",
+  "ollama_model": "llama3.2:3b",
+  "daily_cloud_call_limit": 200,
+  "max_reply_tokens": 300,
+  "cloud_timeout_seconds": 30,
+  "local_timeout_seconds": 120,
+  "history_turns": 14,
+  "night_start_hour": 0,
+  "night_end_hour": 8
+}
