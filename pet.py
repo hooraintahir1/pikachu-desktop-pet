@@ -34,7 +34,7 @@ import random
 import sys
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 LOG_FILE = Path(__file__).parent / "pikachu.log"
@@ -53,9 +53,9 @@ log(f"launched: {sys.executable} {' '.join(sys.argv[1:])}")   # proves the proce
 
 try:
     from PIL import Image, ImageDraw, ImageFilter, ImageSequence
-    from PyQt6.QtCore import QPointF, QUrl, Qt, QTimer
+    from PyQt6.QtCore import QPointF, QRect, QUrl, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
-    from PyQt6.QtWidgets import QApplication, QMenu, QWidget
+    from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QWidget
 
     from media_watcher import MediaWatcher
     from reels_server import ReelsServer
@@ -63,6 +63,14 @@ except Exception:
     log("COULD NOT START: a package or file is missing, or this is the wrong Python.\n"
         f"python: {sys.executable}\n" + traceback.format_exc())
     raise
+
+try:   # the AI part is optional: if these files are missing or broken, the pet still works without talking
+    import brain as brain_mod
+    from pet_ui import AIBridge, Bubble, ChatBox, MOOD_EMOTE, draw_emote
+    AI_FILES_OK = True
+except Exception:
+    AI_FILES_OK = False
+    log("AI files (brain.py / pet_ui.py) could not load, the pet will run without talking:\n" + traceback.format_exc())
 
 try:
     from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -86,7 +94,7 @@ STATES = list(SPRITE_FILES)
 
 # how tall each pose is on screen (pixels). Lying-down poses look better smaller.
 PET_SCALE = 1.0           # overall size: 1.0 = normal, 0.8 = smaller, 1.2 = bigger
-_BASE_HEIGHT = {"idle": 96, "run": 96, "bounce": 96, "sleep": 70, "nap": 70}
+_BASE_HEIGHT = {"idle": 96, "run": 60, "bounce": 96, "sleep": 70, "nap": 70}
 STATE_HEIGHT = {k: round(v * PET_SCALE) for k, v in _BASE_HEIGHT.items()}
 
 # Which apps make the pet bounce. Words that appear in the app's Windows id.
@@ -126,6 +134,14 @@ HUNT_SPRITES = {
     "click":    "idle",    # crouch, poke the X and wait for the tab to close
     "fall":     "idle",    # dropping back down to the taskbar
 }
+
+# ---- AI: talking, memory, reminders (settings like your API key are in ai_config.json) ----
+AI_ENABLED = True          # False = no talking at all
+GREET_ON_START = True      # he says hi when he appears
+GREETING_COOLDOWN_MIN = 20 # but not more often than this, even if you restart him a lot
+POKE_ANNOY_COUNT = 6       # this many pokes within 20 seconds and he gets cranky
+REMINDER_NAG_SECONDS = 45  # reminder not dismissed? he squeaks again after this long...
+REMINDER_MAX_NAGS = 3      # ...up to this many times (click his bubble to dismiss it)
 
 HOME_MARGIN_X = 20        # gap from the RIGHT edge of the screen (moves it left/right over the clock)
 FEET_OFFSET = 2           # how many pixels the feet sink into the taskbar (0 = just touching)
@@ -401,6 +417,39 @@ class Pet(QWidget):
         self.last_activity = self.clock()   # last time anything happened (poke, drag, music, Reels)
         self.was_night = False
 
+        # ---- AI: brain, bubble, chat box ----
+        self.brain = self.ai = self.bubble = self.chat = None
+        self.pending = {}           # request id -> what it was for
+        self.pokes = []             # times of recent pokes (to notice poke-spam)
+        self.emote = None           # (icon name, until tick)
+        self.pose_override = None   # (sprite state, until tick) - mood shown through his picture
+        self.react = None           # (name, until tick) - droop / shake / pulse
+        self.visit = None           # a reminder delivery in progress
+        self.mission_closed = False
+        self.mission_session_secs = 0.0
+        if AI_FILES_OK and AI_ENABLED:
+            try:
+                self.brain = brain_mod.Brain(log=log)
+                self.ai = AIBridge()
+                self.ai.done.connect(self.on_ai_result)
+                self.bubble = Bubble()
+                self.bubble.clicked.connect(self.on_bubble_clicked)
+                self.chat = ChatBox(self.brain.name)
+                self.chat.submitted.connect(self.send_chat)
+                st = self.brain.memory.stats
+                self.boot_gap = (time.time() - st["last_seen"]) if st["last_seen"] else None   # time since last run
+                self.boot_first = not st["first_met"]
+                self._hk = 0
+                self.rem_timer = QTimer(self)
+                self.rem_timer.timeout.connect(self.ai_housekeeping)
+                self.rem_timer.start(1000)
+                if GREET_ON_START:
+                    QTimer.singleShot(6000, self.greet)
+                log("AI ready: " + self.brain.status_line())
+            except Exception:
+                log("AI could not start, the pet will run without talking:\n" + traceback.format_exc())
+                self.brain = self.ai = self.bubble = self.chat = None
+
         # ---- Reels tab closer state ----
         self.close_tabs = CLOSE_TABS
         self.reels_secs = 0.0       # how long you've been on Reels
@@ -525,12 +574,263 @@ class Pet(QWidget):
             self.sounds.play_random()
         self.poke_until = self.tick_n + 12
 
+        # poke-spam: he gets cranky (or playful, if you two are close)
+        now = self.clock()
+        self.pokes = [t for t in self.pokes if now - t < 20] + [now]
+        if self.brain and len(self.pokes) >= POKE_ANNOY_COUNT and not (self.bubble and self.bubble.isVisible()):
+            self.pokes = []
+            playful = self.brain.memory.closeness() >= 6
+            mood = "playful" if playful else "annoyed"
+            self.brain.memory.set_mood(mood)
+            self.apply_mood(mood)
+            self.say(brain_mod.canned("poke_playful" if playful else "poke_annoyed", self.brain.name))
+
     def toggle_sound(self, checked):
         self.sounds.enabled = bool(checked)
 
+    # ---------- AI: talking, feelings, reminders ----------
+    def set_emote(self, kind, ticks=150):
+        self.emote = (kind, self.tick_n + ticks) if kind else None
+
+    def apply_mood(self, mood: str):
+        """Show a feeling: an icon over his head, a pose, a little body language."""
+        self.set_emote(MOOD_EMOTE.get(mood), 150)
+        t = self.tick_n
+        self.pose_override = None
+        self.react = None
+        if mood in ("excited", "proud", "playful", "happy"):
+            self.pose_override = ("bounce", t + (90 if mood != "happy" else 45))
+        elif mood == "sleepy":
+            self.pose_override = ("nap", t + 150)
+        if mood in ("sad", "lonely", "disappointed", "worried"):
+            self.react = ("droop", t + 150)
+        elif mood == "annoyed":
+            self.react = ("shake", t + 45)
+        elif mood in ("loving", "happy"):
+            self.react = ("pulse", t + 100)
+
+    def say(self, text, note="", sticky=False):
+        if self.bubble:
+            self.bubble.say(text, note=note, sticky=sticky)
+
+    def follow_bubble(self):
+        if self.bubble and self.bubble.isVisible():
+            p = self.pos()
+            self.bubble.follow(p.x() + self.width() / 2, p.y() + self.base_y - STATE_HEIGHT["idle"] - 6)
+
+    def info_box(self, title, text):
+        box = QMessageBox()
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        box.exec()
+
+    def open_chat(self):
+        if not self.brain:
+            self.info_box("Pikachu", "Talking is switched off: brain.py / pet_ui.py didn't load. See pikachu.log.")
+            return
+        self.chat.open_near(self.frameGeometry())
+
+    def send_chat(self, text):
+        self.last_activity = self.clock()
+        if self.auto and self.state in ("nap", "sleep") and not self.is_night():
+            self.set_state("idle")
+        self.bubble.dismiss()
+        self.set_emote("dots", 60 * 30)            # "thinking..." until the answer arrives
+        self.pending[self.ai.submit(self.brain.respond, "chat", text)] = "chat"
+
+    def ask_brain(self, kind, extra=None):
+        """An event (greeting, Reels closed...) he should react to in his own words."""
+        if self.brain:
+            self.pending[self.ai.submit(self.brain.respond, kind, "", extra or {})] = kind
+
+    def greet(self, kind=None):
+        if not self.brain or self.is_night() or self.visit:
+            return
+        mem = self.brain.memory
+        now = time.time()
+        if kind is None:
+            if now - mem.stats["last_greeting"] < GREETING_COOLDOWN_MIN * 60:
+                return
+            gap = self.boot_gap
+            if self.boot_first:
+                kind = "first_meeting"
+            elif gap is None or gap > 8 * 3600:
+                kind = "welcome_back"
+            else:
+                kind = "startup"
+        mem.stats["last_greeting"] = now
+        gap = getattr(self, "boot_gap", None)
+        self.ask_brain(kind, {"gap_seconds": gap})
+
+    def on_ai_result(self, rid, res, err):
+        kind = self.pending.pop(rid, "?")
+        if res is None:
+            log(f"AI worker error: {err}")
+            res = brain_mod.Result(reply=brain_mod.canned("offline_error"), mood="worried", source="offline")
+        if kind == "compact":
+            return
+        if res.error and res.source == "offline":
+            log(f"AI offline for '{kind}': {res.error}")
+        if kind == "reminder":
+            v = self.visit
+            if v and v["rid"] == rid:
+                v["text"], v["mood"] = res.reply, res.mood
+            return
+        if self.emote and self.emote[0] == "dots":
+            self.emote = None                       # stop the thinking dots
+        self.apply_mood(res.mood)
+        note = " | ".join(res.notes)
+        self.say(res.reply, note=note)
+        if res.mood in ("excited", "loving", "happy", "playful") and random.random() < 0.3:
+            self.sounds.play_random()
+        if kind == "chat" and len(self.brain.memory.data["history"]) > brain_mod.Memory.MAX_HISTORY:
+            self.pending[self.ai.submit(self.brain.compact_history)] = "compact"
+
+    def on_bubble_clicked(self):
+        v = self.visit
+        if v and v["phase"] == "talk":
+            v["phase"] = "return"
+            self.bubble.dismiss()
+
+    def on_reels_closed(self):
+        if not self.brain:
+            return
+        mem = self.brain.memory
+        mem.note_reels_closed()
+        s = mem.stats
+        self.ask_brain("reels_closed", {"today_secs": s["reels_secs_today"], "closed_today": s["reels_closed_today"],
+                                        "closed_total": s["reels_closed_total"], "session_secs": self.mission_session_secs})
+
+    def ai_housekeeping(self):
+        """Every second: save memory now and then, and notice reminders that are due."""
+        if not self.brain:
+            return
+        self._hk += 1
+        mem = self.brain.memory
+        if self._hk % 30 == 0:
+            mem.touch_seen()
+            mem.save()
+        if self.visit or self.mission or (self.dragging and self.press_moved):
+            return
+        due = mem.due_reminders()
+        if due:
+            self.start_visit(due[0])
+
+    def start_visit(self, r):
+        """A reminder is due: run to the middle of the screen, squeak and pop a bubble."""
+        mem = self.brain.memory
+        mem.mark_done(r["id"])
+        mem.save()
+        self.bubble.dismiss()
+        self.chat.hide()
+        self.visit = {"r": r, "phase": "go", "n": 0, "text": None, "mood": "excited", "shown": False,
+                      "shown_n": 0, "nags": 0, "rid": None}
+        self.visit["rid"] = self.ai.submit(self.brain.respond, "reminder", "", {"text": r["text"]})
+        self.pending[self.visit["rid"]] = "reminder"
+        self.last_activity = self.clock()
+        if self.state in ("nap", "sleep"):
+            self.state = "idle"
+        log(f"reminder due: {r['text']!r}: running over")
+
+    def visit_step(self):
+        v = self.visit
+        v["n"] += 1
+        n = v["n"]
+        self.sx = self.sy = 1.0
+        self.rot = self.dy = 0.0
+        if v["phase"] == "go":
+            self.anim = "run"
+            tx = float(max(self.left_limit, min(self.full_rect.center().x() - self.width() / 2, self.right_limit)))
+            diff = tx - self.x
+            step = RUN_SPEED * 2
+            if abs(diff) <= step:
+                self.x = tx
+                v["phase"], v["n"] = "talk", 0
+                self.facing = -1
+                self.sounds.play_wake()
+            else:
+                self.facing = 1 if diff > 0 else -1
+                self.x += step * self.facing
+            if not self.run_animated:
+                self.dy = -abs(math.sin(self.tick_n * 0.45)) * 6
+                self.rot = 6 * self.facing
+        elif v["phase"] == "talk":
+            self.anim = "idle"
+            self.dy = -abs(math.sin(n * 0.22)) * 8
+            if not v["shown"] and (v["text"] is not None or n > 4 * 30):
+                text = v["text"] or brain_mod.canned("reminder", self.brain.name, text=v["r"]["text"])
+                self.bubble.say(text, note="reminder - click me to dismiss", sticky=True)
+                self.apply_mood(v["mood"])
+                v["shown"], v["shown_n"] = True, n
+            if v["shown"]:
+                k = n - v["shown_n"]
+                per = max(1, int(REMINDER_NAG_SECONDS * 1000 / TICK_MS))
+                if k > 0 and k % per == 0:
+                    v["nags"] += 1
+                    if v["nags"] > REMINDER_MAX_NAGS:
+                        v["phase"] = "return"
+                        self.bubble.dismiss()
+                    else:
+                        self.sounds.play_wake()
+                        self.poke_until = self.tick_n + 12
+        else:                                                  # return: back to his spot
+            self.anim = "run"
+            diff = self.home_x - self.x
+            if abs(diff) <= RUN_SPEED * 2:
+                self.x = self.home_x
+                self.visit = None
+                self.state = "idle"
+                self.anim = "idle"
+                self.last_activity = self.clock()
+                log("reminder delivered")
+            else:
+                self.facing = 1 if diff > 0 else -1
+                self.x += RUN_SPEED * 2 * self.facing
+                if not self.run_animated:
+                    self.dy = -abs(math.sin(self.tick_n * 0.45)) * 6
+                    self.rot = 6 * self.facing
+
+    # ----- menu helpers -----
+    def set_brain_mode(self, mode):
+        self.brain.set_provider(mode)
+        self.say({"auto": "okay, thinking however i can.", "claude": "using my cloud brain only.",
+                  "ollama": "using my local brain only.", "off": "brain off. i'll just squeak."}[mode])
+
+    def reload_ai_settings(self):
+        self.brain.reload_config()
+        self.say("reloaded my settings.")
+
+    def show_memories(self):
+        facts = self.brain.memory.facts()
+        mem = self.brain.memory
+        text = (f"Closeness: {mem.closeness()}/10\n\nWhat {self.brain.name} remembers about you:\n"
+                + ("\n".join("- " + f for f in facts) if facts else "(nothing yet, talk to him!)"))
+        rems = mem.pending_reminders()
+        if rems:
+            text += "\n\nReminders:\n" + "\n".join(
+                f"- {brain_mod.fmt_when(datetime.fromtimestamp(r['ts']))}: {r['text']}" for r in rems)
+        text += f"\n\n(All of this lives in {brain_mod.MEMORY_FILE.name} next to pet.py. You can open or delete it any time.)"
+        self.info_box("Memory", text)
+
+    def forget_everything(self):
+        box = QMessageBox()
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        box.setWindowTitle("Forget everything?")
+        box.setText(f"{self.brain.name} will forget everything he learned about you, your chats, and your reminders.")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() == QMessageBox.StandardButton.Yes:
+            self.brain.memory.forget_everything()
+            self.say("...pika? who are you again? (just kidding... or am i)")
+
+    def test_reminder(self):
+        self.brain.memory.add_reminder(datetime.now() + timedelta(seconds=10), "this is a test reminder")
+        self.say("okay, i'll come find you in 10 seconds.")
+
     def auto_update(self):
         """Called twice a second: pick the state from the time of day, Reels, music and pokes."""
-        if not self.auto or self.mission:
+        if not self.auto or self.mission or self.visit:
             return
         now = self.clock()
 
@@ -546,8 +846,12 @@ class Pet(QWidget):
             self.last_activity = now
             self.set_state("idle")
             log("morning: woke up")
+            if self.brain:
+                self.greet("morning")
 
         if self.server.active:            # watching Instagram Reels (wins over music)
+            if self.brain:
+                self.brain.memory.add_reels_seconds(0.5)
             self.set_state("run")
             self.last_activity = now
             self.reels_gone = 0.0
@@ -618,8 +922,10 @@ class Pet(QWidget):
 
     def start_mission(self):
         """Sprint to the Reels tab's X, poke it, and get the extension to close the tab."""
-        if self.mission:
+        if self.mission or self.visit:
             return
+        self.mission_closed = False
+        self.mission_session_secs = self.reels_secs
         cx, cy = self.tab_cross_position()
         self.cross = (cx, cy)
         self.target_x = float(max(self.left_limit, min(cx - self.width() / 2, self.right_limit)))
@@ -680,6 +986,7 @@ class Pet(QWidget):
             else:
                 if self.server.close_sent:
                     log("the extension closed the tab")
+                    self.on_reels_closed()
                 else:
                     log("NOTHING closed the tab: the extension never answered. "
                         "Reload it on chrome://extensions and refresh the Instagram tab.")
@@ -707,6 +1014,12 @@ class Pet(QWidget):
 
     # ---------- main loop ----------
     def tick(self):
+        try:
+            self._tick()
+        finally:
+            self.follow_bubble()
+
+    def _tick(self):
         self.tick_n += 1
         t = self.tick_n
 
@@ -714,6 +1027,13 @@ class Pet(QWidget):
         if self.dragging and self.press_moved:
             self.anim = "idle"
             self.sx, self.sy, self.rot, self.dy = 0.95, 1.06, 0.0, 0.0
+            self.update()
+            return
+
+        # delivering a reminder: run to the middle of the screen, talk, go home
+        if self.visit:
+            self.visit_step()
+            self.move(int(self.x), int(self.home_y))
             self.update()
             return
 
@@ -725,6 +1045,8 @@ class Pet(QWidget):
             return
 
         self.anim = self.state
+        if self.pose_override and t < self.pose_override[1] and self.state == "idle":
+            self.anim = self.pose_override[0]          # feeling shown through his picture
 
         # --- movement ---
         if self.state == "run":
@@ -773,6 +1095,18 @@ class Pet(QWidget):
             self.sy = 1 + 0.03 * s
             self.sx = 1 - 0.012 * s
 
+        # body language for feelings
+        if self.react and t < self.react[1]:
+            kind = self.react[0]
+            if kind == "droop":
+                self.sy *= 0.95
+                self.sx *= 1.02
+                self.rot = -2.5
+            elif kind == "shake":
+                self.rot = math.sin(t * 1.6) * 5
+            elif kind == "pulse":
+                self.sy += 0.04 * math.sin(t * 0.3)
+
         self.move(int(self.x), int(self.home_y))
         self.update()
 
@@ -811,6 +1145,11 @@ class Pet(QWidget):
                 zx = feet_x + pm.width() * 0.25 + phase * 18
                 zy = self.base_y - pm.height() - phase * 28
                 p.drawText(int(zx), int(zy), "Z")
+
+        # feeling icon over his head
+        if self.emote and self.tick_n < self.emote[1]:
+            top = feet_y - pm.height() * self.sy
+            draw_emote(p, self.emote[0], feet_x + pm.width() * 0.3, max(12.0, top - 12), 16, self.tick_n)
 
         # little "click!" burst on the tab's X button
         if self.flash > 0 and self.mission:
@@ -866,9 +1205,34 @@ class Pet(QWidget):
             self.press_moved = False
             event.accept()
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.open_chat()
+            event.accept()
+
     # ---------- right-click menu ----------
     def contextMenuEvent(self, event):
         menu = QMenu(self)
+        if self.brain:
+            m = self.brain.memory
+            menu.addAction(f"Talk to {self.brain.name}...  (or double-click him)").triggered.connect(self.open_chat)
+            info = menu.addAction(f"Closeness {m.closeness()}/10  |  knows {len(m.facts())} things about you")
+            info.setEnabled(False)
+            sub = menu.addMenu("Brain")
+            sub.addAction(self.brain.status_line()).setEnabled(False)
+            for mode, label in (("auto", "Auto (Claude, else local)"), ("claude", "Claude only (cloud)"),
+                                ("ollama", "Local model only (Ollama)"), ("off", "Off")):
+                a = sub.addAction(label)
+                a.setCheckable(True)
+                a.setChecked(self.brain.provider_setting() == mode)
+                a.triggered.connect(lambda _=False, md=mode: self.set_brain_mode(md))
+            sub.addSeparator()
+            sub.addAction("Reload ai_config.json").triggered.connect(self.reload_ai_settings)
+            memsub = menu.addMenu("Memory")
+            memsub.addAction("What does he remember about me?").triggered.connect(self.show_memories)
+            memsub.addAction("Test reminder in 10 seconds").triggered.connect(self.test_reminder)
+            memsub.addAction("Forget everything...").triggered.connect(self.forget_everything)
+            menu.addSeparator()
         auto = menu.addAction("Auto mode (music, Reels, naps, night sleep)")
         auto.setCheckable(True)
         auto.setChecked(self.auto)
@@ -916,6 +1280,9 @@ if __name__ == "__main__":
         log("window shown")
         app.aboutToQuit.connect(pet.watcher.stop)
         app.aboutToQuit.connect(pet.server.stop)
+        if pet.brain:
+            app.aboutToQuit.connect(lambda: pet.brain.memory.save(force=True))
+            app.aboutToQuit.connect(pet.ai.shutdown)
         sys.exit(app.exec())
     except SystemExit:
         raise
